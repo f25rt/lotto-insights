@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: lotto-insights
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/database-status
+    envVars:
+      - key: APP_DB_PROVIDER
+        value: Supabase
+      - key: APP_DB_ADMIN_TOKEN
+        sync: false
+      - key: APP_DB_CREDENTIALS_KEY
+        sync: false
+      - key: SPRING_DATASOURCE_URL
+        sync: false
+      - key: SPRING_DATASOURCE_USERNAME
+        sync: false
+      - key: SPRING_DATASOURCE_PASSWORD
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false

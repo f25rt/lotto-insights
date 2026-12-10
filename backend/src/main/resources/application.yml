@@ -1,0 +1,17 @@
+server:
+  port: ${PORT:8080}
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/lotto}
+    username: ${SPRING_DATASOURCE_USERNAME:lotto}
+    password: ${SPRING_DATASOURCE_PASSWORD:lotto}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+  ai:
+    openai:
+      api-key: ${OPENAI_API_KEY:unused}
+      chat:
+        options:
+          model: ${AI_MODEL:gpt-4o-mini}

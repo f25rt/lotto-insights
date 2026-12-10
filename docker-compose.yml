@@ -1,0 +1,46 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: lotto
+      POSTGRES_USER: lotto
+      POSTGRES_PASSWORD: lotto
+    volumes:
+      - lotto-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lotto"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama-data:/root/.ollama
+    ports:
+      - "11434:11434"
+  api:
+    build: ./backend
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/lotto
+      SPRING_DATASOURCE_USERNAME: lotto
+      SPRING_DATASOURCE_PASSWORD: lotto
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-unused}
+      APP_DB_PROVIDER: ${APP_DB_PROVIDER:-Local PostgreSQL}
+      APP_DB_ADMIN_TOKEN: ${APP_DB_ADMIN_TOKEN:-local-admin-change-me}
+      APP_DB_CREDENTIALS_KEY: ${APP_DB_CREDENTIALS_KEY:-local-encryption-key-change-me}
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+  web:
+    build: ./frontend
+    ports:
+      - "5173:80"
+    depends_on:
+      - api
+volumes:
+  lotto-data:
+  ollama-data:
