@@ -8,17 +8,22 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.client.RestClient;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.MediaType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 @RestController @RequestMapping("/api") @CrossOrigin(origins="*")
 public class LottoController {
+  private static final String PCSO_RESULTS_URL="https://www.pcso.gov.ph/searchlottoresult.aspx";
+  private static final String PCSO_RESULTS_FALLBACK_URL="https://lottomatik.pcso.gov.ph/lotto-results";
   private static final Logger log=LoggerFactory.getLogger(LottoController.class);
   private final DrawRepository draws;
   private final SettingsRepository settings;
   private final DatabaseConnectionManager database;
-  public LottoController(DrawRepository d, SettingsRepository s, DatabaseConnectionManager db) { draws=d; settings=s; database=db; }
+  private final ObjectMapper json;
+  public LottoController(DrawRepository d, SettingsRepository s, DatabaseConnectionManager db, ObjectMapper mapper) { draws=d; settings=s; database=db; json=mapper; }
 
   @GetMapping("/database-status") public Map<String,Object> databaseStatus() { return database.status(); }
 
@@ -37,27 +42,80 @@ public class LottoController {
     return runImport();
   }
   public Map<String,Object> runImport() {
-    Settings cfg=getSettings(); if(cfg.sourceUrl==null || !cfg.sourceUrl.startsWith("https://")) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Add a secure source URL in Settings first.");
+    int saved=0; boolean primaryRead=false; Exception primaryError=null;
     try {
-      Document doc=Jsoup.connect(cfg.sourceUrl).userAgent("Mozilla/5.0 (compatible; LottoInsights/1.0)").timeout(20000).get(); int saved=0;
-      for(var row:doc.select("tr")) {
-        var cells=row.select("td");
-        if(cells.size()<3) continue;
-        String gameType=matchGame(cells.get(0).text());
-        if(gameType==null) continue;
-        LocalDate date=parseDate(cells.get(2).text());
-        List<Integer> nums=parseCombination(cells.get(1).text(),maxNumber(gameType));
-        if(date==null || nums.size()!=6 || draws.existsByDateAndGameType(date,gameType)) continue;
-        Draw d=new Draw(); d.date=date; d.gameType=gameType; d.numbers=nums.toString().replace("[","").replace("]",""); d.source="PCSO web import"; d.sourceUrl=cfg.sourceUrl; draws.save(d); saved++;
+      saved=importTableRows(fetchPage(PCSO_RESULTS_URL,"https://www.pcso.gov.ph/"),PCSO_RESULTS_URL);
+      primaryRead=true;
+    } catch(Exception e) {
+      primaryError=e;
+      log.info("Primary PCSO results page unavailable; trying the PCSO LottoMatik results page: {}",e.toString());
+    }
+    if(saved==0) {
+      try { saved=importFallbackResults(fetchPage(PCSO_RESULTS_FALLBACK_URL,"https://www.pcso.gov.ph/")); }
+      catch(Exception e) {
+        log.warn("Could not import from PCSO results pages: primary={}, fallback={}",primaryError==null?"no new rows":primaryError.toString(),e.toString());
+        if(!primaryRead) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"Could not reach PCSO's official results pages right now. Try again shortly.");
       }
-      return Map.of("saved",saved,"message",saved==0?"No new matching results were found. The source may not have posted today's draw yet.":saved+" draw(s) imported.");
-    } catch(Exception e) { log.warn("Could not import draw results from {}: {}",cfg.sourceUrl,e.toString()); throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"Could not read that source. Expected a results table with game, six-number combination, and date columns."); }
+    }
+    return Map.of("saved",saved,"message",saved==0?"No new PCSO results were found. The latest draws may already be saved or not posted yet.":saved+" PCSO draw(s) imported.");
+  }
+
+  private Document fetchPage(String url,String referrer) throws Exception {
+    return Jsoup.connect(url)
+      .userAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+      .header("Accept","text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+      .header("Accept-Language","en-US,en;q=0.9")
+      .referrer(referrer).timeout(30000).get();
+  }
+
+  private int importTableRows(Document doc,String sourceUrl) {
+    int saved=0;
+    for(var row:doc.select("tr")) {
+      var cells=row.select("td"); if(cells.size()<3) continue;
+      String gameType=matchGame(cells.get(0).text()); if(gameType==null) continue;
+      LocalDate date=parseDate(cells.get(2).text());
+      List<Integer> numbers=parseCombination(cells.get(1).text(),maxNumber(gameType));
+      if(date==null||numbers.size()!=6||draws.existsByDateAndGameType(date,gameType)) continue;
+      Draw draw=new Draw(); draw.date=date; draw.gameType=gameType; draw.numbers=numbers.toString().replace("[","").replace("]","");
+      draw.source="PCSO official results"; draw.sourceUrl=sourceUrl; draws.save(draw); saved++;
+    }
+    return saved;
+  }
+
+  private int importFallbackResults(Document doc) throws Exception {
+    var payload=doc.selectFirst("script#__NEXT_DATA__");
+    if(payload==null) throw new IllegalStateException("PCSO LottoMatik results data was not present.");
+    JsonNode rows=json.readTree(payload.data()).findValue("latestResults");
+    if(rows==null||!rows.isArray()) throw new IllegalStateException("PCSO LottoMatik results data could not be parsed.");
+    int saved=0;
+    for(JsonNode row:rows) {
+      String gameType=mapFallbackGame(row.path("lottery").asText()); if(gameType==null) continue;
+      LocalDate date; try { date=LocalDate.parse(row.path("drawDate").asText()); } catch(Exception ignored) { continue; }
+      JsonNode result=row.path("result"); if(!result.isArray()||result.size()!=6) continue;
+      List<Integer> numbers=new ArrayList<>();
+      for(JsonNode item:result) try { int n=Integer.parseInt(item.asText()); if(n<1||n>maxNumber(gameType)||numbers.contains(n)) { numbers.clear(); break; } numbers.add(n); } catch(Exception ignored) { numbers.clear(); break; }
+      if(numbers.size()!=6||draws.existsByDateAndGameType(date,gameType)) continue;
+      Draw draw=new Draw(); draw.date=date; draw.gameType=gameType; draw.numbers=numbers.toString().replace("[","").replace("]","");
+      draw.source="PCSO LottoMatik results"; draw.sourceUrl=PCSO_RESULTS_FALLBACK_URL; draws.save(draw); saved++;
+    }
+    return saved;
+  }
+
+  private String mapFallbackGame(String code) {
+    return switch(code) {
+      case "UL58" -> "6/58 Ultra Lotto";
+      case "GL55" -> "6/55 Grand Lotto";
+      case "SL49" -> "6/49 Super Lotto";
+      case "ML45" -> "6/45 Mega Lotto";
+      case "LOTTO42" -> "6/42 Lotto";
+      default -> null;
+    };
   }
   @GetMapping("/prediction") public Map<String,Object> prediction(@RequestParam(defaultValue="6/55 Grand Lotto") String game) {
     List<Draw> history=draws.findByGameTypeOrderByDateDesc(game); Settings cfg=getSettings(); int window=Math.min(Math.max(1,cfg.historyWindow),history.size());
     int max=maxNumber(game);
     if(history.isEmpty()) return Map.of("gameType",game,"numbers",List.of(),"rankings",List.of(),"drawCount",0,"window",0,"range",max,"formula",cfg.formula,"disclaimer","No historical draws are saved for this lotto type yet.");
-    double[] counts=new double[56], recent=new double[56];
+    double[] counts=new double[max+1], recent=new double[max+1];
     for(int i=0;i<window;i++){ String[] parts=history.get(i).numbers.split(","); for(String p:parts)try{int n=Integer.parseInt(p.trim());if(n>=1&&n<=max){counts[n]++;recent[n]+=Math.max(1,window-i);}}catch(Exception ignored){} }
     double maxFrequency=Arrays.stream(counts).max().orElse(1), maxRecent=Arrays.stream(recent).max().orElse(1);
     double weightTotal=Math.max(.0001,cfg.frequencyWeight+cfg.recencyWeight+cfg.balanceWeight);
@@ -99,7 +157,7 @@ public class LottoController {
     d.numbers=nums.toString().replace("[","").replace("]","");
   }
   private List<Integer> extractSix(List<String> values) {
-    List<Integer> out=new ArrayList<>(); for(String v:values) { var m=java.util.regex.Pattern.compile("(?<!\\d)0?([1-9]|[1-4][0-9]|5[0-5])(?!\\d)").matcher(v); while(m.find()) {int n=Integer.parseInt(m.group(1)); if(!out.contains(n))out.add(n);} } return out.size()==6?out:List.of();
+    List<Integer> out=new ArrayList<>(); for(String v:values) { var m=java.util.regex.Pattern.compile("(?<!\\d)0?([1-9]|[1-5][0-9])(?!\\d)").matcher(v); while(m.find()) {int n=Integer.parseInt(m.group(1)); if(!out.contains(n))out.add(n);} } return out.size()==6?out:List.of();
   }
   private boolean sameGame(String source, String selected) {
     String sourceDigits=source.replaceAll("\\D","");
@@ -107,7 +165,7 @@ public class LottoController {
     return !selectedDigits.isBlank() && sourceDigits.contains(selectedDigits);
   }
   private String matchGame(String source) {
-    for(String game:List.of("6/55 Grand Lotto","6/49 Super Lotto","6/45 Mega Lotto","6/42 Lotto"))
+    for(String game:List.of("6/58 Ultra Lotto","6/55 Grand Lotto","6/49 Super Lotto","6/45 Mega Lotto","6/42 Lotto"))
       if(sameGame(source,game)) return game;
     return null;
   }

@@ -1,0 +1,14 @@
+services:
+  - type: pserv
+    name: lotto-ollama
+    runtime: docker
+    plan: pro
+    dockerfilePath: ./ollama.Dockerfile
+    dockerContext: .
+    disk:
+      name: ollama-models
+      mountPath: /root/.ollama
+      sizeGB: 10
+    envVars:
+      - key: OLLAMA_MODEL
+        value: llama3.2

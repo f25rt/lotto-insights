@@ -8,7 +8,7 @@ A dashboard for storing PCSO lotto results and reviewing historical statistics b
 2. Open http://localhost:5173.
 3. Download the local summary model once with `docker compose exec ollama ollama pull llama3.2`.
 
-The API runs on port 8080, PostgreSQL stores the draw archive, and Ollama provides local AI summaries. On a fresh database, use the manual entry or fetch control to populate results. The importer uses the PCSO page configured in Settings: https://www.pcso.gov.ph/searchlottoresult.aspx.
+The API runs on port 8080, PostgreSQL stores the draw archive, and Ollama provides local AI summaries. Manual and scheduled imports use PCSO's official search page, then the PCSO-hosted LottoMatik results page if the search page blocks the app server. The importer covers the five six-number games: 6/58, 6/55, 6/49, 6/45, and 6/42.
 
 ## Deploy to Render with Supabase
 
@@ -16,10 +16,15 @@ This repository includes a root `Dockerfile` that builds the React dashboard int
 
 1. Create a Supabase project and open **Connect** in its dashboard. Copy the **Session pooler** connection details for an IPv4 hosted service.
 2. In Render, create a Blueprint from this repository and set `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `APP_DB_ADMIN_TOKEN`, and `APP_DB_CREDENTIALS_KEY` as secret environment variables. Use long, different random values for the admin and encryption keys. Use the exact pooler host and username Supabase provides. For JDBC, use `jdbc:postgresql://<pooler-host>:5432/postgres?sslmode=require`.
-3. Deploy. The Spring application creates/updates tables on startup. In the Lotto Insights Settings page, the Database connection card shows the configured provider, host, database, and live connection status.
-4. If using a hosted AI summary service, add its key in the AI settings after deployment. Ollama is not included in the Render service; local Compose remains the out-of-box Ollama setup.
+3. Deploy. The Spring application creates or updates tables on startup. In Lotto Insights Settings, the Database connection card shows the active provider, host, database, and connection status.
 
-In Settings, choose Supabase or Local PostgreSQL, enter the JDBC URL and username, then enter the password and deployment admin key to test and switch the live connection. Passwords are masked in the form and encrypted at rest with `APP_DB_CREDENTIALS_KEY`; the admin key is checked on the server and is not saved in the browser. Leave the password blank to keep the current password. The selected database configuration is retained in the bootstrap database so it can be restored when the app restarts. Local Docker Compose defaults to the `db` service; change the example admin and encryption keys before exposing a local instance.
+Database settings can also be changed live in Lotto Insights Settings. Choose Supabase or Local PostgreSQL, enter the JDBC URL and username, then enter the password and admin key to test and switch the connection without restarting the app. Passwords are masked in the form and encrypted at rest with `APP_DB_CREDENTIALS_KEY`; the admin key is checked on the server and is not saved in the browser. Leave the password blank to keep the current password. The selected connection is restored after application restarts. Local Compose uses the `db` service; change the example admin and encryption keys before exposing a local instance.
+
+## Host Llama on Render (optional)
+
+Llama can run on Render as a separate private service. Deploy `render-ollama.yaml` as a second Blueprint. It builds from `ollama.Dockerfile`, attaches a persistent disk for the model, and downloads `llama3.2` at first start. This requires a paid Render service with enough memory; the Blueprint selects the 4 GB Pro compute plan and a 10 GB disk. The model is about 2 GB. Once the service is live, copy its internal address from Render's **Connect** panel and set the Lotto Insights AI provider to Ollama, model `llama3.2`, and base URL `http://<internal-host>:11434/v1`. Keep the Ollama service private to your Render network.
+
+If you don't want a separate Ollama service, configure a hosted OpenAI-compatible AI provider in the AI settings instead.
 
 ## Stack
 
@@ -27,4 +32,4 @@ In Settings, choose Supabase or Local PostgreSQL, enter the JDBC URL and usernam
 - Java 21, Spring Boot, Spring Web, Spring AI OpenAI-compatible chat, Jsoup
 - PostgreSQL (local Docker or hosted Supabase), Docker
 
-AI is used only to summarize computed historical statistics. It does not browse for results: the importer reads the configured results page and stores matching draws. Historical rankings are not predictive probabilities.
+AI is used only to summarize computed historical statistics. It does not browse for results: the importer reads PCSO result pages and stores matching six-number draws. Historical rankings are not predictive probabilities.
