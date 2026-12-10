@@ -15,5 +15,6 @@ public class Settings {
   public double recencyWeight = 0.30;
   public double balanceWeight = 0.15;
   public int historyWindow = 100;
+  public boolean skipNonDrawDaySync = false;
   public Settings() {}
 }

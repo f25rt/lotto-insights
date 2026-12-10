@@ -6,6 +6,7 @@ import org.springframework.scheduling.Trigger;
 import org.springframework.scheduling.annotation.SchedulingConfigurer;
 import org.springframework.scheduling.config.ScheduledTaskRegistrar;
 import org.springframework.scheduling.support.CronTrigger;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -23,5 +24,10 @@ public class LottoImportScheduler implements SchedulingConfigurer {
       try { return new CronTrigger(expression, java.util.TimeZone.getTimeZone("Asia/Manila")).nextExecution(context); }
       catch(IllegalArgumentException e) { log.warn("Invalid draw import schedule; using daily at 22:30 Manila time"); return new CronTrigger("0 30 22 * * *", java.util.TimeZone.getTimeZone("Asia/Manila")).nextExecution(context); }
     });
+  }
+  @Scheduled(cron="0 5 0 * * *", zone="Asia/Manila")
+  public void saveNextDrawPredictions() {
+    try { controller.createDailySnapshots(); }
+    catch(Exception e) { log.warn("Could not save next-draw predictions: {}", e.getMessage()); }
   }
 }
